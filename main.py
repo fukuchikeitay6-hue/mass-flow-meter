@@ -4,13 +4,16 @@ from PyQt6.QtCore import QTimer, Qt
 
 import random
 
+SCCM_TO_VOLT = 0.5  # 設定信号: 5 V / 10 sccm
+VOLT_TO_SCCM = 4.0  # 測定信号: 10 sccm / 2.5 V
+
 class FlowMeterMock:
     def __init__(self):
         self.flowRateSet:float = 0.0
         self.valveOpen = False
 
     def read(self) -> float:
-        return self.flowRateSet + random.random()
+        return self.flowRateSet * SCCM_TO_VOLT + 0.1 * random.random()
 
     def write(self, value:float) -> None:
         self.flowRateSet = value
@@ -36,17 +39,11 @@ class FlowMeter:
 
         self.ai_task = None
         self.ao_task = None
-        self.do_task = None
         try:
             self.ai_task = nidaqmx.Task()
             self.ai_task.ai_channels.add_ai_voltage_chan(f"{deviceName}/ai0")
             self.ao_task = nidaqmx.Task()
             self.ao_task.ao_channels.add_ao_voltage_chan(f"{deviceName}/ao0")
-            self.do_task = nidaqmx.Task()
-            self.do_task.do_channels.add_do_chan(
-                f"{deviceName}/port0/line0",
-                line_grouping=LineGrouping.CHAN_PER_LINE,
-            )
         except Exception as error:
             try:
                 self.clear()
@@ -62,26 +59,16 @@ class FlowMeter:
 
     def write(self, voltage: float) -> None:
         """アナログ出力チャンネルに電圧 [V] を書き込む。"""
-        self.ao_task.write(voltage, auto_start=True)
-
-    def setValveOpen(self, value: bool) -> None:
-        """デジタル出力をHIGH（True）またはLOW（False）に設定する。"""
-        self.do_task.write(value, auto_start=True)
+        if self.ao_task is not None:
+            self.ao_task.write(voltage, auto_start=True)
 
     def close(self) -> None:
-        """両方の停止指令を試み、失敗内容をまとめて通知する。"""
-        errors = []
-        for label, task, value in (
-            ("アナログ出力のゼロ設定", self.ao_task, 0),
-            ("弁の閉指令", self.do_task, False),
-        ):
-            if task is not None:
-                try:
-                    task.write(value, auto_start=True)
-                except Exception as error:
-                    errors.append(f"{label}: {error}")
-        if errors:
-            raise RuntimeError("\n".join(errors))
+        """流量を0に設定"""
+        if self.ao_task is not None:
+            try:
+                self.ao_task.write(0, auto_start=True)
+            except Exception as e:
+                RuntimeError(e)
 
     def clear(self) -> None:
         """一部が失敗しても全タスクの解放を試みる。"""
@@ -133,16 +120,12 @@ class MainWindow(QMainWindow):
         self.timer.start()
 
     def createWidget(self):
-        """
-        - スタートストップボタン
-        - 流量設定
-        - 実流量表示
-        """
         cw = QWidget()
         self.setCentralWidget(cw)
         layout = QVBoxLayout()
         cw.setLayout(layout)
 
+        # --- レイアウト ---
         buttonLayout = QHBoxLayout()
         layout.addLayout(buttonLayout)
         indicatorLayout = QFormLayout()
@@ -160,6 +143,7 @@ class MainWindow(QMainWindow):
 
         # --- 流量設定 ---
         self.flowRateInput = QDoubleSpinBox()
+        self.flowRateInput.setSuffix(" cm³/min")
         self.flowRateInput.setRange(0, 5)
         self.flowRateInput.setSingleStep(0.1)
         self.flowRateInput.setValue(1.0)
@@ -172,12 +156,11 @@ class MainWindow(QMainWindow):
         self.statusLabel = QLabel("停止中")
         indicatorLayout.addRow("状態: ", self.statusLabel)
 
-
     def startFlow(self):
         if self.failed or self.closing or self.flowMeter is None:
             return
         try:
-            self.flowMeter.write(self.flowRateInput.value())
+            self.flowMeter.write(self.flowRateInput.value() * SCCM_TO_VOLT)
         except Exception as error:
             self.handleError("運転開始", error)
             return
@@ -207,7 +190,8 @@ class MainWindow(QMainWindow):
         if self.flowMeter is None:
             self.showError("機器に接続されていません")
             return 0.0
-        return self.flowMeter.read()
+
+        return self.flowMeter.read() * VOLT_TO_SCCM
 
     def setFlowRate(self, value: float):
         if not self.running or self.failed or self.closing:
@@ -216,7 +200,7 @@ class MainWindow(QMainWindow):
             self.showError("機器に接続されていません")
             return
         try:
-            self.flowMeter.write(value)
+            self.flowMeter.write(value * SCCM_TO_VOLT)
         except Exception as error:
             self.handleError("設定変更", error)
 
@@ -228,11 +212,12 @@ class MainWindow(QMainWindow):
             return
         try:
             flowRate = self.getFlowRate()
-            self.flowRateOutput.setText(f"{flowRate:.2f}")
+            self.flowRateOutput.setText(f"{flowRate:.2f} cm³/min")
         except Exception as error:
             self.handleError("計測", error)
 
     def handleError(self, operation, error, *, stop_failed=False):
+        """エラー時に機器を停止する"""
         self.timer.stop()
         self.failed = True
         self.running = False
