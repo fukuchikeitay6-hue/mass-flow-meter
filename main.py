@@ -35,7 +35,6 @@ class FlowMeterMock:
 class FlowMeter:
     def __init__(self, deviceName: str = "Dev14"):
         import nidaqmx
-        from nidaqmx.constants import LineGrouping
 
         self.ai_task = None
         self.ao_task = None
@@ -73,7 +72,7 @@ class FlowMeter:
     def clear(self) -> None:
         """一部が失敗しても全タスクの解放を試みる。"""
         errors = []
-        for name in ("ao_task", "do_task", "ai_task"):
+        for name in ("ao_task", "ai_task"):
             task = getattr(self, name)
             if task is not None:
                 try:
@@ -194,6 +193,7 @@ class MainWindow(QMainWindow):
         return self.flowMeter.read() * VOLT_TO_SCCM
 
     def setFlowRate(self, value: float):
+        """スピンボックス値変更時に発動"""
         if not self.running or self.failed or self.closing:
             return
         if self.flowMeter is None:
